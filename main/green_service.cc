@@ -1,4 +1,5 @@
 #include "green_service.h"
+#include <cstring>
 #include <sstream>
 
 #define TAG "GreenService"
@@ -27,19 +28,44 @@ bool GreenService::SendTTSRequest(const std::string& text, std::string& response
     // 获取 Board 实例并创建 HTTP 客户端，同时关闭连接复用避免 ReadAll 等待 EOF
     auto& board = Board::GetInstance();
     auto http = board.GetNetwork()->CreateHttp(0);
-    // 构造 URL 和请求体
-    std::string url = "https://openspeech.bytedance.com/api/v3/tts/unidirectional";
-    std::string payload = "{\"req_params\": {\"text\": \"" + text + "\", "
-                          "\"speaker\": \"" + std::string(GreenConfig::SPEAKER) + "\", "
-                          "\"additions\": \"{\\\"disable_markdown_filter\\\":true,\\\"silence_duration\\\":" + GreenConfig::SILENCE + ",\\\"enable_language_detector\\\":true,\\\"enable_latex_tn\\\":true,\\\"disable_default_bit_rate\\\":true,\\\"max_length_to_filter_parenthesis\\\":0,\\\"cache_config\\\":{\\\"text_type\\\":1,\\\"use_cache\\\":true}}\", "
-                          "\"audio_params\": {\"format\": \"ogg_opus\", \"sample_rate\": 24000, \"loudness_rate\": " + GreenConfig::LOUDNESS + "}}}";
+
+    // 构造 TTS 3.0 URL 和 JSON 请求体
+    std::string url = "https://voice.cn-beijing.volces.com/api/v3/text-to-speech/" +
+                      std::string(GreenConfig::VOICE_ID) + "/streaming";
+
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "text", text.c_str());
+    cJSON_AddStringToObject(root, "model_id", GreenConfig::MODEL_ID);
+    cJSON_AddStringToObject(root, "language_code", "auto");
+
+    cJSON* output_format = cJSON_CreateObject();
+    cJSON_AddStringToObject(output_format, "format", "ogg_opus");
+    cJSON_AddNumberToObject(output_format, "sample_rate", 48000);
+    cJSON_AddItemToObject(root, "output_format", output_format);
+
+    cJSON* voice_settings = cJSON_CreateObject();
+    cJSON_AddNumberToObject(voice_settings, "volume", GreenConfig::VOLUME);
+    cJSON_AddItemToObject(root, "voice_settings", voice_settings);
+
+    cJSON_AddBoolToObject(root, "enable_subtitle", false);
+    cJSON_AddBoolToObject(root, "enable_markdown_filter", true);
+    cJSON_AddNumberToObject(root, "silence_duration", GreenConfig::SILENCE);
+
+    char* payload_str = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (payload_str == nullptr) {
+        ESP_LOGE(TAG, "Failed to serialize TTS 3.0 JSON payload");
+        return false;
+    }
+    std::string payload(payload_str);
+    cJSON_free(payload_str);
+
     ESP_LOGI(TAG, "HTTP POST URL: %s", url.c_str());
     ESP_LOGI(TAG, "HTTP payload: %s", payload.c_str());
     // 关闭连接复用，避免 ReadAll 等待 EOF
     http->SetKeepAlive(false);
-    // 设置请求头
-    http->SetHeader("x-api-key", GreenConfig::API_KEY);
-    http->SetHeader("X-Api-Resource-Id", GreenConfig::RESOURCE_ID);
+    // 设置请求头（TTS 3.0 不再需要 X-Api-Resource-Id）
+    http->SetHeader("X-Api-Key", GreenConfig::API_KEY);
     http->SetHeader("Content-Type", "application/json");
     // 设置请求体
     http->SetContent(payload.c_str());
@@ -106,55 +132,57 @@ std::vector<uint8_t> GreenService::DecodeBase64Audio(const std::string& base64Da
 
 
 std::vector<uint8_t> GreenService::ParseAudioData(const std::string& response) {
-    // 按行分割输入（假设每个JSON对象占一行）
+    // TTS 3.0 响应为 JSONL 格式，每行一个 JSON 事件对象
     std::istringstream stream(response);
     std::string line;
     std::vector<uint8_t> combinedAudioData; // 存储所有解码后的音频数据
     while (std::getline(stream, line)) {
-        // 跳过空行
+        // 去除可能存在的 \r 并跳过空行
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
         if (line.empty()) continue;
+
         cJSON* root = cJSON_Parse(line.c_str());
         if (root == nullptr) {
             ESP_LOGE(TAG, "Failed to parse JSON line: %s", line.c_str());
             return {};
         }
-        // 检查code
-        cJSON* codeItem = cJSON_GetObjectItem(root, "code");
-        if (!codeItem || !cJSON_IsNumber(codeItem)) {
-            ESP_LOGE(TAG, "Invalid or missing code field");
+
+        // 检查 event 字段
+        cJSON* eventItem = cJSON_GetObjectItem(root, "event");
+        if (!eventItem || !cJSON_IsString(eventItem)) {
+            ESP_LOGE(TAG, "Invalid or missing event field");
             cJSON_Delete(root);
             return {};
         }
-        int code = codeItem->valueint;
-        if (code != 0 && code != 20000000) {
-            ESP_LOGE(TAG, "parseAudioData code != 0: %d", code);
-            cJSON_Delete(root);
-            // 如果遇到非0的code，可以选择继续或中断
-            return {};
-        }
-        // 检查data字段
-        cJSON* data = cJSON_GetObjectItem(root, "data");
-        if (data == nullptr) {
-            cJSON_Delete(root);
-            continue; // 遇到data为null时继续
-        }
-        if (cJSON_IsString(data)) {
-            std::string base64Data = data->valuestring;
-            // 调用解码方法
-            auto decodedAudio = DecodeBase64Audio(base64Data);
-            if (decodedAudio.empty()) {
-                ESP_LOGE(TAG, "Failed to decode audio data");
-            } else {
-                // 将解码后的数据拼接到总数据中
-                combinedAudioData.insert(combinedAudioData.end(), 
-                                        decodedAudio.begin(), decodedAudio.end());
+
+        const char* event = eventItem->valuestring;
+        if (std::strcmp(event, "audio") == 0) {
+            cJSON* audioItem = cJSON_GetObjectItem(root, "audio");
+            if (audioItem && cJSON_IsString(audioItem)) {
+                std::string base64Data = audioItem->valuestring;
+                auto decodedAudio = DecodeBase64Audio(base64Data);
+                if (decodedAudio.empty()) {
+                    ESP_LOGE(TAG, "Failed to decode audio data");
+                } else {
+                    combinedAudioData.insert(combinedAudioData.end(),
+                                            decodedAudio.begin(), decodedAudio.end());
+                }
             }
-        } else if (cJSON_IsNull(data)) {
+        } else if (std::strcmp(event, "final") == 0) {
             cJSON_Delete(root);
-            continue; // 遇到data为null时继续
-        } else {
-            ESP_LOGE(TAG, "parseAudioData data is not string or null: %s", cJSON_Print(data));
+            break;
+        } else if (std::strcmp(event, "error") == 0) {
+            cJSON* errorItem = cJSON_GetObjectItem(root, "error");
+            char* errStr = errorItem ? cJSON_PrintUnformatted(errorItem) : nullptr;
+            ESP_LOGE(TAG, "TTS 3.0 error event: %s", errStr ? errStr : "unknown");
+            if (errStr) cJSON_free(errStr);
+            cJSON_Delete(root);
+            return {};
         }
+        // ready / alignment 等事件直接跳过
+
         cJSON_Delete(root);
     }
     return combinedAudioData;
@@ -247,4 +275,3 @@ bool GreenService::Process(const std::string& text) {
 
     return true;
 }
-
