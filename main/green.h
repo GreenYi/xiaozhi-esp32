@@ -31,7 +31,7 @@ namespace GreenConfig {
     // 豆包语音合成大模型 3.0 模型 ID
     constexpr const char* MODEL_ID = "doubao-seed-tts-3.0";
     // 3.0 音色 ID（仅支持语音合成大模型 3.0 音色，不支持 1.0/2.0 音色，请替换为控制台已开通的 3.0 音色）
-    constexpr const char* VOICE_ID = "multi_female_tuanzi_v3_uranus_bigtts";
+    constexpr const char* VOICE_ID = "multi_female_vv_xi_v3_uranus_bigtts";
 }
 
 #endif // _GREEN_H_
