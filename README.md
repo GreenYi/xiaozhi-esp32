@@ -25,7 +25,9 @@
 ### v1.0.6
 - 豆包语音合成大模型升级1.0>>2.0
 - 达到对话次数时，无法再次唤醒问题修复
-
+### v1.0.7
+- 豆包语音合成大模型升级2.0>>3.0（HTTP流式接口），更新发音人为 `multi_female_vv_xi_v3_uranus_bigtts`
+- 锁定 `lvgl/lvgl` 版本为 `==9.4.0`，防止依赖更新导致OLED屏幕无文字显示
 ## 介绍
 
 👉 [人类：给 AI 装摄像头 vs AI：当场发现主人三天没洗头【bilibili】](https://www.bilibili.com/video/BV1bpjgzKEhd/)
